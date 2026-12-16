@@ -1,0 +1,40 @@
+name: Publish Busiport demo
+on:
+  push:
+    paths: ['.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/configure-pages@v5
+      - uses: actions/checkout@v4
+        with:
+          repository: rohanportfolio00/busiport-preview-files
+          ref: main
+          path: private-drop
+          ssh-key: ${{ secrets.BUSIPORT_PAGES_READ_KEY }}
+          persist-credentials: false
+          sparse-checkout: Busiport-Static-Preview.zip
+          sparse-checkout-cone-mode: false
+      - name: Validate and unpack the static-only preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -tq private-drop/Busiport-Static-Preview.zip
+          unzip -q private-drop/Busiport-Static-Preview.zip 'site/busiport-preview/*' -d stage
+          test -s stage/site/busiport-preview/index.html
+          test -s stage/site/busiport-preview/services/index.html
+          test -s stage/site/busiport-preview/contact-us/index.html
+          test "$(find stage/site/busiport-preview -name index.html | wc -l)" -eq 12
+          test -z "$(find stage -type f -iname '*.zip' -print -quit)"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: stage/site/busiport-preview
+          retention-days: 1
+      - uses: actions/deploy-pages@v4
