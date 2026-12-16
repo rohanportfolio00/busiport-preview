@@ -12,9 +12,8 @@ concurrency:
   group: busiport-pages
   cancel-in-progress: false
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment: github-pages
     steps:
       - uses: actions/configure-pages@v5
       - name: Build the public Busiport frontend
@@ -77,4 +76,11 @@ jobs:
         with:
           path: site
           retention-days: 1
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - name: Wait for Pages artifact indexing
+        run: sleep 25
       - uses: actions/deploy-pages@v4
