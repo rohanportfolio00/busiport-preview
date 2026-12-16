@@ -1,40 +1,80 @@
-name: Publish Busiport demo
+name: Publish Busiport website
 on:
   push:
+    branches: [main]
     paths: ['.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
   pages: write
   id-token: write
+concurrency:
+  group: busiport-pages
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: github-pages
     steps:
       - uses: actions/configure-pages@v5
-      - uses: actions/checkout@v4
-        with:
-          repository: rohanportfolio00/busiport-preview-files
-          ref: main
-          path: private-drop
-          ssh-key: ${{ secrets.BUSIPORT_PAGES_READ_KEY }}
-          persist-credentials: false
-          sparse-checkout: Busiport-Static-Preview.zip
-          sparse-checkout-cone-mode: false
-      - name: Validate and unpack the static-only preview
+      - name: Build the public Busiport frontend
         shell: bash
         run: |
           set -euo pipefail
-          unzip -tq private-drop/Busiport-Static-Preview.zip
-          unzip -q private-drop/Busiport-Static-Preview.zip 'site/busiport-preview/*' -d stage
-          test -s stage/site/busiport-preview/index.html
-          test -s stage/site/busiport-preview/services/index.html
-          test -s stage/site/busiport-preview/contact-us/index.html
-          test "$(find stage/site/busiport-preview -name index.html | wc -l)" -eq 12
-          test -z "$(find stage -type f -iname '*.zip' -print -quit)"
+          python3 - <<'PYCODE'
+          import concurrent.futures, json, re, time
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
+
+          origin='https://busiport.com'
+          prefix='/busiport-preview'
+          routes=['/','/about-us/','/services/','/contact-us/','/contact-us/enquiry/','/join-as-an-accountant/']
+          services={'accounting':'accounting-and-bookkeeping','tax':'gst-and-tax-filing','audit':'audit-and-assurance','payroll':'payroll-and-hr-compliance','compliance':'corporate-and-compliance','cfo':'virtual-cfo-and-reporting'}
+          routes += ['/services/'+x+'/' for x in [*services,*services.values(),'digital-signature-certificate-dsc']]
+          out=Path('site')
+          def public_get(path):
+              for n in range(3):
+                  try:
+                      with urlopen(Request(origin+path,headers={'User-Agent':'Busiport-GitHub-Pages/1.0','Accept':'text/html'}),timeout=35) as r:
+                          if r.geturl()!=origin+path: raise RuntimeError('Unexpected redirect '+path)
+                          b=r.read(2500001)
+                          if len(b)>2500000: raise RuntimeError('Unexpected size '+path)
+                          return b.decode('utf-8')
+                  except Exception:
+                      if n==2: raise
+                      time.sleep(2*(n+1))
+          def case(path):
+              s=public_get(path)
+              if 'id="bptb-branding-css"' not in s or 'bptb-mobile-contact-rows' not in s or 'bptb-mobile-top' not in s or 'keep a single credits rule' not in s: raise ValueError('Unexpected or stale Busiport source at '+path)
+              if re.search(r'<form\b|\b(?:wpnonce|auth_token|data-token)=["\x27]',s,re.I): raise ValueError('Unexpected backend markup at '+path)
+              route=re.search(r'window\.bpfRoute=("(?:[^"\\]|\\.)*");',s)
+              if not route: raise ValueError('Missing route: '+path)
+              active=json.loads(route.group(1))
+              if path.startswith('/services/') and path!='/services/' and not active.startswith('#services/'): raise ValueError('Wrong service '+path)
+              def link(m):
+                  q,h=m.groups()
+                  if not h.startswith(('/','https://')) or h.startswith('//'): return m[0]
+                  u=urlsplit(h)
+                  if u.netloc and u.netloc!='busiport.com': return m[0]
+                  if u.path in routes: return 'href='+q+prefix+u.path+('?' + u.query if u.query else '')+('#'+u.fragment if u.fragment else '')+q
+                  return 'href='+q+(origin+h if not u.netloc else h)+q
+              s=re.sub(r'\bhref=(["\x27])([^"\x27]*)\1',link,s)
+              s=re.sub(r'<link\b[^>]*\brel="canonical"[^>]*>',lambda m:re.sub(r'href="[^"]+"','href="'+origin+path+'"',m[0]),s,flags=re.I)
+              s,n=re.subn(r'(<iframe\b[^>]*\bsrc=")/contact-us/form/("[^>]*>.*?</iframe>)',r'\1https://busiport.com/contact-us/form/\2<p class="bpf-contact-form-note"><a href="https://busiport.com/contact-us/enquiry/" target="_blank" rel="noopener">Open the Busiport enquiry form</a></p>',s,count=1,flags=re.I|re.S)
+              if n!=1: raise ValueError('Missing expected enquiry frame')
+              s=re.sub(r'window\.bpfPagePath="(?:[^"\\]|\\.)*";',lambda m:'window.bpfPagePath='+json.dumps(prefix+('/services/' if path.startswith('/services/') else path))+';',s,count=1)
+              s=s.replace('<head>','<head><meta name="robots" content="noindex,nofollow">',1)
+              task=out/path.lstrip('/')/'index.html'
+              task.parent.mkdir(parents=True,exist_ok=True)
+              task.write_text(s,encoding='utf-8')
+              print('Prepared',path)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool: list(pool.map(case,routes))
+          (out/'.nojekyll').touch()
+          assert len(list(out.rglob('index.html')))==len(routes)
+          PYCODE
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: stage/site/busiport-preview
+          path: site
           retention-days: 1
       - uses: actions/deploy-pages@v4
